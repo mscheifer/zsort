@@ -1,31 +1,25 @@
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import override
 
 import libcst as cst
-from libcst.metadata import MetadataWrapper, PositionProvider
+from libcst.metadata import MetadataWrapper
 
 MARKER = re.compile(r"^#\s*zsort\s*$")
 
 _EMPTY_MODULE = cst.Module([])
 
 
-class ZSortError(Exception):
-    def __init__(self, message: str, line: int, column: int) -> None:
-        super().__init__(message)
-        self.line = line
-        self.column = column
-
-
 @dataclass(frozen=True)
-class _DictEntry:
+class _Entry[T]:
     """A dict entry plus the trivia that is attached to it."""
 
     # Comments or blank lines directly above the entry
     leading_comment: Sequence[cst.EmptyLine]
     # The indentation whitespace before the element
     leading_indent: cst.SimpleWhitespace
-    element: cst.DictElement
+    element: T
     pre_comma_whitespace: cst.BaseParenthesizableWhitespace | None
     trailing_comment: cst.TrailingWhitespace
 
@@ -61,25 +55,23 @@ def _sort_dict(node: cst.Dict) -> cst.Dict:
     #
     # So a bunch of this code is just trying to manage this weirdness.
 
-    elements = node.elements
-
-    units = []
+    simple_elements = []
+    spreads = []
     trailing_comma = False
-    for i, el in enumerate(elements):
-        assert isinstance(el, cst.DictElement)
+    for i, el in enumerate(node.elements):
         if i == 0:
             assert isinstance(node.lbrace.whitespace_after, cst.ParenthesizedWhitespace)
             leading_comment = node.lbrace.whitespace_after.empty_lines
             leading_indent = node.lbrace.whitespace_after.last_line
         else:
-            previous_comma = elements[i - 1].comma
+            previous_comma = node.elements[i - 1].comma
             assert not isinstance(previous_comma, cst.MaybeSentinel)
             assert isinstance(
                 previous_comma.whitespace_after, cst.ParenthesizedWhitespace
             )
             leading_comment = previous_comma.whitespace_after.empty_lines
             leading_indent = previous_comma.whitespace_after.last_line
-        if i != len(elements) - 1:
+        if i != len(node.elements) - 1:
             assert not isinstance(el.comma, cst.MaybeSentinel)
             assert isinstance(el.comma.whitespace_after, cst.ParenthesizedWhitespace)
             trailing_comment = el.comma.whitespace_after.first_line
@@ -101,44 +93,71 @@ def _sort_dict(node: cst.Dict) -> cst.Dict:
         else:
             pre_comma_whitespace = None
         el = el.with_changes(comma=cst.MaybeSentinel.DEFAULT)
-        units.append(
-            _DictEntry(
-                leading_comment,
-                leading_indent,
-                el,
-                pre_comma_whitespace,
-                trailing_comment,
+        if isinstance(el, cst.DictElement):
+            simple_elements.append(
+                _Entry(
+                    leading_comment,
+                    leading_indent,
+                    el,
+                    pre_comma_whitespace,
+                    trailing_comment,
+                )
             )
-        )
+        else:
+            assert isinstance(el, cst.StarredDictElement)
+            spreads.append(
+                _Entry(
+                    leading_comment,
+                    leading_indent,
+                    el,
+                    pre_comma_whitespace,
+                    trailing_comment,
+                )
+            )
 
-    em = _EMPTY_MODULE
-
-    sorted_units = sorted(units, key=lambda u: em.code_for_node(u.element.key).strip())
-
-    top_whitespace = node.lbrace.whitespace_after.with_changes(
-        empty_lines=sorted_units[0].leading_comment,
-        last_line=sorted_units[0].leading_indent,
+    simple_elements = sorted(
+        simple_elements,
+        # To render the key for sorting, we need to use a dummy module
+        key=lambda u: _EMPTY_MODULE.code_for_node(u.element.key).strip(),
     )
 
-    new_elements = []
-    for j, unit in enumerate(sorted_units):
-        if j < len(sorted_units) - 1:
-            leading_comment = sorted_units[j + 1].leading_comment
-            leading_indent = sorted_units[j + 1].leading_indent
-            if unit.pre_comma_whitespace is None:
+    spreads = sorted(
+        spreads, key=lambda u: _EMPTY_MODULE.code_for_node(u.element).strip()
+    )
+
+    top_whitespace = node.lbrace.whitespace_after.with_changes(
+        empty_lines=simple_elements[0].leading_comment,
+        last_line=simple_elements[0].leading_indent,
+    )
+
+    new_elements: list[cst.BaseDictElement] = []
+    for j, entry in enumerate(simple_elements):
+        if j < len(simple_elements) - 1:
+            if entry.pre_comma_whitespace is None:
                 pre_whitespace = cst.SimpleWhitespace("")
             else:
-                pre_whitespace = unit.pre_comma_whitespace
+                pre_whitespace = entry.pre_comma_whitespace
             whitespace_after = cst.ParenthesizedWhitespace(
-                first_line=unit.trailing_comment,
-                empty_lines=leading_comment,
-                last_line=leading_indent,
+                first_line=entry.trailing_comment,
+                empty_lines=simple_elements[j + 1].leading_comment,
+                last_line=simple_elements[j + 1].leading_indent,
+            )
+            new_comma = cst.Comma(pre_whitespace, whitespace_after)
+        elif len(spreads) > 0:
+            if entry.pre_comma_whitespace is None:
+                pre_whitespace = cst.SimpleWhitespace("")
+            else:
+                pre_whitespace = entry.pre_comma_whitespace
+            whitespace_after = cst.ParenthesizedWhitespace(
+                first_line=entry.trailing_comment,
+                empty_lines=spreads[0].leading_comment,
+                last_line=spreads[0].leading_indent,
             )
             new_comma = cst.Comma(pre_whitespace, whitespace_after)
         else:
-            if unit.pre_comma_whitespace is not None:
+            if entry.pre_comma_whitespace is not None:
                 new_comma = cst.Comma(
-                    unit.pre_comma_whitespace, cst.SimpleWhitespace("")
+                    entry.pre_comma_whitespace, cst.SimpleWhitespace("")
                 )
             elif trailing_comma:
                 new_comma = cst.Comma(
@@ -146,12 +165,43 @@ def _sort_dict(node: cst.Dict) -> cst.Dict:
                 )
             else:
                 new_comma = cst.MaybeSentinel.DEFAULT
-        element = unit.element.with_changes(comma=new_comma)
+        element = entry.element.with_changes(comma=new_comma)
         new_elements.append(element)
 
-    bottom_whitespace = node.rbrace.whitespace_before.with_changes(
-        first_line=sorted_units[-1].trailing_comment
-    )
+    for j, entry in enumerate(spreads):
+        if j < len(spreads) - 1:
+            if entry.pre_comma_whitespace is None:
+                pre_whitespace = cst.SimpleWhitespace("")
+            else:
+                pre_whitespace = entry.pre_comma_whitespace
+            whitespace_after = cst.ParenthesizedWhitespace(
+                first_line=entry.trailing_comment,
+                empty_lines=spreads[j + 1].leading_comment,
+                last_line=spreads[j + 1].leading_indent,
+            )
+            new_comma = cst.Comma(pre_whitespace, whitespace_after)
+        else:
+            if entry.pre_comma_whitespace is not None:
+                new_comma = cst.Comma(
+                    entry.pre_comma_whitespace, cst.SimpleWhitespace("")
+                )
+            elif trailing_comma:
+                new_comma = cst.Comma(
+                    cst.SimpleWhitespace(""), cst.SimpleWhitespace("")
+                )
+            else:
+                new_comma = cst.MaybeSentinel.DEFAULT
+        element = entry.element.with_changes(comma=new_comma)
+        new_elements.append(element)
+
+    if len(spreads) == 0:
+        bottom_whitespace = node.rbrace.whitespace_before.with_changes(
+            first_line=simple_elements[-1].trailing_comment
+        )
+    else:
+        bottom_whitespace = node.rbrace.whitespace_before.with_changes(
+            first_line=spreads[-1].trailing_comment
+        )
 
     return node.with_changes(
         lbrace=node.lbrace.with_changes(whitespace_after=top_whitespace),
@@ -161,24 +211,10 @@ def _sort_dict(node: cst.Dict) -> cst.Dict:
 
 
 class _ZSorter(cst.CSTTransformer):
-    METADATA_DEPENDENCIES = (PositionProvider,)
-
+    @override
     def leave_Dict(self, original_node: cst.Dict, updated_node: cst.Dict) -> cst.Dict:
         if not _has_marker(updated_node):
             return updated_node
-
-        for i, el in enumerate(updated_node.elements):
-            if isinstance(el, cst.StarredDictElement):
-                start_meta = self.get_metadata(
-                    PositionProvider, original_node.elements[i]
-                )
-                assert isinstance(start_meta, cst.metadata.CodeRange)
-                start = start_meta.start
-                raise ZSortError(
-                    "cannot sort a dict containing ** unpacking",
-                    start.line,
-                    start.column,
-                )
 
         return _sort_dict(updated_node)
 
