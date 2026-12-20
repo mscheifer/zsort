@@ -1,9 +1,8 @@
 from textwrap import dedent
 
 import libcst as cst
-import pytest
 
-from zsort.sort import ZSortError, sort_module
+from zsort.sort import sort_module
 
 
 def sort_source(source: str) -> str:
@@ -249,28 +248,39 @@ def test_nested_marked_dict_sorts_independently():
     )
 
 
-def test_spread_in_marked_dict_is_an_error():
-    src = dedent(
+def test_spread_is_placed_at_the_end():
+    check(
+        """
+        X = {  # zsort
+            **other,
+            "b": 1,
+        }
+        """,
         """
         X = {  # zsort
             "b": 1,
             **other,
         }
-        """
+        """,
     )
-    with pytest.raises(ZSortError) as exc:
-        sort_source(src)
-    assert exc.value.line == 4
 
 
-def test_spread_in_unmarked_dict_is_fine():
+def test_spreads_are_sorted():
     check(
         """
-        X = {
-            "b": 1,
-            **other,
+        X = {  # zsort
+            "z": 1,
+            **b,
+            **a,
         }
+        """,
         """
+        X = {  # zsort
+            "z": 1,
+            **a,
+            **b,
+        }
+        """,
     )
 
 
