@@ -29,3 +29,9 @@ jobs:
         run: poetry run ruff format --check
       - name: Tests
         run: poetry run pytest
+      - name: Build
+        run: poetry build
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/
