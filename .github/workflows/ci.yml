@@ -3,6 +3,7 @@ name: Continuous Integration
 on: [push]
 permissions:
   contents: read
+  security-events: write # For zizmor
 jobs:
   build:
     runs-on: ubuntu-26.04
@@ -12,6 +13,8 @@ jobs:
           persist-credentials: false
       - name: Check GitHub Actions
         uses: reviewdog/action-actionlint@619a81ec64ff8c0211cd6146eb2b21e8f1d7f440  # v1.81.1
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
       - name: Install poetry
         run: sudo apt-get install python3-poetry
       - name: Set up Python
