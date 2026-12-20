@@ -1,0 +1,22 @@
+---
+name: Publish
+on:
+  push:
+    tags:
+       - v*
+jobs:
+  build:
+    uses: $/.github/workflows/build.yml
+    permissions:
+      contents: read
+  publish:
+    runs-on: ubuntu-26.04
+    permissions:
+      id-token: write  # Needed for pypi "trusted publishing"
+    steps:
+      - name: Download
+        uses: actions/download-artifact@v8
+        with:
+          path: dist/
+      - name: Send to pypi
+        uses: pypa/gh-actions-pypi-publish@release/v1
