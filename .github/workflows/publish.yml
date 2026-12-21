@@ -6,7 +6,7 @@ on:
        - v*
 jobs:
   build:
-    uses: $/.github/workflows/build.yml
+    uses: $/.github/workflows/ci.yml
     permissions:
       contents: read
       security-events: write # For zizmor
