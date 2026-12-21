@@ -11,7 +11,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check GitHub Actions
-        uses: reviewdog/action-actionlint@619a81ec64ff8c0211cd6146eb2b21e8f1d7f440  # v1.81.1
+        uses: kjanat/actionlint@220b76cfa568e00ed8b3c476898f849a722b88e2  # v1.17.1
       - name: Install poetry
         run: sudo apt-get install python3-poetry
       - name: Set up Python
